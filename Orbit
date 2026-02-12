@@ -1,0 +1,282 @@
+--[[
+    ORBIT RADIAL HUB - BETA 1.6.1
+    Build: 20261102_2230_f
+    Status: Core Stability Build
+    
+    Features: 
+      + Manual .plnt Hex Saving
+      + Global & Per-Element Anti-Spam
+      + SafeCallback (Anti-Crash Engine)
+      + Keybind Toggle (RightShift)
+]]
+
+local Orbit = {}
+Orbit.__index = Orbit
+Orbit.Version = "Orbit_1.6.1_B"
+
+-- [ 1. INTERNAL STORAGE ]
+Orbit.Icons = {}
+Orbit.Toggles = {}
+Orbit.Options = {}
+Orbit.Cooldowns = {}
+Orbit.GlobalLastInput = 0
+Orbit.SoundCache = {}
+Orbit.SoundFolder = "OrbitSounds"
+
+-- [ 2. CONFIGURATION ]
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+
+local CONFIG = {
+    BUTTON_SIZE = 50,
+    MAIN_SIZE = 60,
+    RADIUS_INNER = 110,  
+    RADIUS_OUTER = 170,  
+    ANIM_SPEED = 0.30,
+    GLOBAL_THROTTLE = 0.05,
+    ELEMENT_COOLDOWN = 0.15,
+    KEYBIND = Enum.KeyCode.RightShift,
+    
+    COLOR_BG = Color3.fromRGB(10, 10, 10),
+    COLOR_ACCENT = Color3.fromRGB(0, 255, 140),
+    COLOR_TEXT = Color3.fromRGB(240, 240, 240),
+    COLOR_DESKTOP_BG = Color3.fromRGB(15, 15, 15),
+    COLOR_INPUT_BG = Color3.fromRGB(25, 25, 25)
+}
+
+-- [ 3. CORE LOGIC & SAFETY ]
+
+function Orbit:SafeCallback(func, ...)
+    if not func or type(func) ~= "function" then return end
+    local success, err = pcall(func, ...)
+    if not success then
+        warn("[ORBIT ERROR]: " .. tostring(err))
+        self:Notify("Callback Error", "Check F9 Console", 4)
+    end
+end
+
+function Orbit:CanInteract(id)
+    local now = tick()
+    if now - Orbit.GlobalLastInput < CONFIG.GLOBAL_THROTTLE then return false end
+    if id then
+        local last = Orbit.Cooldowns[id] or 0
+        if now - last < CONFIG.ELEMENT_COOLDOWN then return false end
+        Orbit.Cooldowns[id] = now
+    end
+    Orbit.GlobalLastInput = now
+    return true
+end
+
+-- .plnt Save System
+function Orbit:SaveConfig()
+    if not writefile then return end
+    local data = "PLNT|01|ORB\n; generated " .. string.format("0x%X", os.time()) .. "\n"
+    for id, state in pairs(Orbit.Toggles) do
+        data = data .. "t." .. id .. "=" .. (state and "0x1" or "0x0") .. "\n"
+    end
+    for id, val in pairs(Orbit.Options) do
+        data = data .. "d." .. id .. "=" .. tostring(val) .. "\n"
+    end
+    writefile("orbit_settings.plnt", data)
+    self:Notify("System", "Config Saved (.plnt)", 2)
+end
+
+function Orbit:LoadConfig()
+    if not (readfile and isfile and isfile("orbit_settings.plnt")) then return end
+    local content = readfile("orbit_settings.plnt")
+    for line in content:gmatch("[^\r\n]+") do
+        if not line:match("^;") and not line:match("^PLNT") then
+            if line:sub(1,2) == "t." then
+                local id, hex = line:match("t%.([^=]+)=(.*)")
+                if id and hex then Orbit.Toggles[id] = (hex == "0x1") end
+            end
+            if line:sub(1,2) == "d." then
+                local id, val = line:match("d%.([^=]+)=(.*)")
+                if id and val then Orbit.Options[id] = val end
+            end
+        end
+    end
+end
+
+-- [ 4. ASSET & SOUND ENGINE ]
+spawn(function()
+    local s, d = pcall(function()
+        return loadstring(game:HttpGet("https://raw.githubusercontent.com/deedlemcdoodledeedlemcdoodle-creator/SpectravaxHub/main/everylucideassetin.lua"))()
+    end)
+    if s and type(d) == "table" then Orbit.Icons = d end
+end)
+
+function Orbit:GetIcon(name) return Orbit.Icons[name] or "" end
+
+local function PlayAsset(id, vol, pitch)
+    local s = Instance.new("Sound", SoundService)
+    s.SoundId = id
+    s.Volume = vol
+    s.PlaybackSpeed = pitch or 1
+    s:Play()
+    game.Debris:AddItem(s, 2)
+end
+
+function Orbit:PlaySound(type, state)
+    local sounds = {
+        PageTurn = "rbxassetid://6895079853",
+        Toggle = "rbxassetid://6895079853",
+        Button = "rbxassetid://6895079853",
+        Notify = "rbxassetid://5797548176"
+    }
+    if type == "Toggle" then PlayAsset(sounds.Toggle, 0.5, state and 1.2 or 0.8)
+    elseif type == "PageTurn" then PlayAsset(sounds.PageTurn, 0.5, 1)
+    elseif type == "Button" then PlayAsset(sounds.Button, 0.4, 1.05)
+    elseif type == "Notify" then PlayAsset(sounds.Notify, 0.4, 1) end
+end
+
+-- [ 5. UI INITIALIZATION ]
+
+function Orbit.new()
+    local self = setmetatable({}, Orbit)
+    self.Pages = {}
+    self.History = {}
+    self.IsOpen = false
+    
+    self.Gui = Instance.new("ScreenGui", game.CoreGui)
+    self.Gui.Name = Orbit.Version
+    self.Gui.ResetOnSpawn = false
+
+    self:LoadConfig()
+
+    -- Keybind
+    UserInputService.InputBegan:Connect(function(input, gpe)
+        if not gpe and not UserInputService:GetFocusedTextBox() and input.KeyCode == CONFIG.KEYBIND then
+            self:ToggleMenu()
+        end
+    end)
+
+    -- Radial Container
+    self.RadialFrame = Instance.new("Frame", self.Gui)
+    self.RadialFrame.Size = UDim2.new(0,0,0,0)
+    self.RadialFrame.Position = UDim2.new(0.5,0,0.5,0)
+    self.RadialFrame.BackgroundTransparency = 1
+
+    -- Trigger Button
+    self.Trigger = Instance.new("ImageButton", self.RadialFrame)
+    self.Trigger.Size = UDim2.new(0, CONFIG.MAIN_SIZE, 0, CONFIG.MAIN_SIZE)
+    self.Trigger.AnchorPoint = Vector2.new(0.5, 0.5)
+    self.Trigger.BackgroundColor3 = CONFIG.COLOR_BG
+    self.Trigger.BackgroundTransparency = 0.1
+    Instance.new("UICorner", self.Trigger).CornerRadius = UDim.new(1,0)
+    
+    local ts = Instance.new("UIStroke", self.Trigger)
+    ts.Color = CONFIG.COLOR_ACCENT
+    ts.Thickness = 2
+    
+    local ti = Instance.new("ImageLabel", self.Trigger)
+    ti.Name = "Icon"
+    ti.Size = UDim2.new(0.5,0,0.5,0)
+    ti.Position = UDim2.new(0.5,0,0.5,0)
+    ti.AnchorPoint = Vector2.new(0.5,0.5)
+    ti.BackgroundTransparency = 1
+    ti.ImageColor3 = CONFIG.COLOR_ACCENT
+    ti.Image = "rbxassetid://6031091004"
+
+    -- Desktop UI
+    self.DesktopFrame = Instance.new("CanvasGroup", self.Gui)
+    self.DesktopFrame.Size = UDim2.new(0, 450, 0, 350)
+    self.DesktopFrame.Position = UDim2.new(0.5, -225, 0.5, -175)
+    self.DesktopFrame.BackgroundColor3 = CONFIG.COLOR_DESKTOP_BG
+    self.DesktopFrame.Visible = false
+    self.DesktopFrame.GroupTransparency = 1
+    self.DesktopFrame.Draggable = true
+    self.DesktopFrame.Active = true
+    Instance.new("UICorner", self.DesktopFrame).CornerRadius = UDim.new(0, 10)
+    Instance.new("UIStroke", self.DesktopFrame).Color = CONFIG.COLOR_ACCENT
+
+    self.ConfigList = Instance.new("ScrollingFrame", self.DesktopFrame)
+    self.ConfigList.Size = UDim2.new(1, -20, 1, -60)
+    self.ConfigList.Position = UDim2.new(0, 10, 0, 50)
+    self.ConfigList.BackgroundTransparency = 1
+    Instance.new("UIListLayout", self.ConfigList).Padding = UDim.new(0, 8)
+
+    -- Internal Close Desktop
+    local close = Instance.new("TextButton", self.DesktopFrame)
+    close.Size = UDim2.new(0, 30, 0, 30)
+    close.Position = UDim2.new(1, -40, 0, 10)
+    close.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+    close.Text = "X"
+    close.TextColor3 = Color3.new(1,1,1)
+    Instance.new("UICorner", close)
+    close.MouseButton1Click:Connect(function() self.DesktopFrame.Visible = false end)
+
+    self.Trigger.MouseButton1Click:Connect(function() self:ToggleMenu() end)
+
+    return self
+end
+
+-- [ 6. API FUNCTIONS ]
+
+function Orbit:Notify(title, text, dur)
+    -- Custom Notification Logic would go here
+    print("[Orbit]: " .. title .. " - " .. text)
+end
+
+function Orbit:AddDesktopButton(name, callback)
+    local btn = Instance.new("TextButton", self.ConfigList)
+    btn.Size = UDim2.new(1, 0, 0, 35)
+    btn.BackgroundColor3 = CONFIG.COLOR_INPUT_BG
+    btn.Text = name
+    btn.TextColor3 = CONFIG.COLOR_TEXT
+    btn.Font = Enum.Font.GothamBold
+    Instance.new("UICorner", btn)
+    btn.MouseButton1Click:Connect(function() 
+        self:PlaySound("Button")
+        self:SafeCallback(callback) 
+    end)
+end
+
+function Orbit:AddDesktopToggle(name, id, callback)
+    local f = Instance.new("Frame", self.ConfigList)
+    f.Size = UDim2.new(1, 0, 0, 40)
+    f.BackgroundTransparency = 1
+    
+    local lbl = Instance.new("TextLabel", f)
+    lbl.Text = name
+    lbl.Size = UDim2.new(0.8, 0, 1, 0)
+    lbl.TextColor3 = CONFIG.COLOR_TEXT
+    lbl.BackgroundTransparency = 1
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    
+    local btn = Instance.new("TextButton", f)
+    btn.Size = UDim2.new(0, 20, 0, 20)
+    btn.Position = UDim2.new(1, -30, 0.5, -10)
+    btn.BackgroundColor3 = Orbit.Toggles[id] and CONFIG.COLOR_ACCENT or CONFIG.COLOR_INPUT_BG
+    btn.Text = ""
+    Instance.new("UICorner", btn)
+    
+    btn.MouseButton1Click:Connect(function()
+        Orbit.Toggles[id] = not Orbit.Toggles[id]
+        btn.BackgroundColor3 = Orbit.Toggles[id] and CONFIG.COLOR_ACCENT or CONFIG.COLOR_INPUT_BG
+        self:PlaySound("Toggle", Orbit.Toggles[id])
+        self:SafeCallback(callback, Orbit.Toggles[id])
+    end)
+end
+
+function Orbit:ToggleMenu()
+    self.IsOpen = not self.IsOpen
+    self:PlaySound("Button")
+    if self.IsOpen then
+        -- Open Logic
+    else
+        -- Close Logic
+    end
+end
+
+-- Add the Essential Save Button by Default
+function Orbit:InitSaveManager()
+    self:AddDesktopButton("SAVE SETTINGS (.PLNT)", function()
+        self:SaveConfig()
+    end)
+end
+
+return Orbit
